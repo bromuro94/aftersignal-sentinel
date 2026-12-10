@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AfterSignal Sentinel — Autonomous xStock Agent (Solana × CoinGecko)</title>
+<style>
+:root{--bg:#0b1020;--card:#141b33;--line:#26305a;--txt:#e8ecff;--mut:#93a0c9;--ok:#34d399;--warn:#fbbf24;--alert:#f87171;--acc:#7c6cff}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--txt)}
+main{max-width:980px;margin:0 auto;padding:24px 16px 48px}h1{font-size:26px;margin:0 0 4px}.sub{color:var(--mut);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+button{background:var(--acc);color:#fff;border:0;border-radius:9px;padding:9px 14px;font-weight:600;cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt)}button:disabled{opacity:.5}
+input{background:#0d1330;border:1px solid var(--line);color:var(--txt);border-radius:7px;padding:6px 8px;width:90px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);font-size:14px}
+.pill{padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.HOLD{background:#123528;color:var(--ok)}.WATCH,.STALE_DATA{background:#3a2f0d;color:var(--warn)}
+.ALERT,.PAPER_TRIM,.PAPER_ADD{background:#3d1620;color:var(--alert)}.OBSERVE_ONLY,.NO_DATA{background:#232a4a;color:var(--mut)}
+#feed{max-height:300px;overflow:auto;font:13px ui-monospace,monospace;color:var(--mut);white-space:pre-wrap}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.mut{color:var(--mut)}a{color:#a99dff}
+</style></head><body><main>
+<h1>🤖 AfterSignal Sentinel</h1>
+<p class="sub">An autonomous agent that watches tokenized stocks (xStocks) on Solana with live CoinGecko data,
+decides under a transparent policy, explains itself, hash-chains every decision — and never touches your keys.
+Paper plans only; a human approves and executes.</p>
+
+<div class="card row">
+  <button id="run">▶ Run agent tick</button>
+  <button id="auto" class="ghost">Auto-loop: off</button>
+  <label class="mut">Kill switch <input type="checkbox" id="kill" style="width:auto"></label>
+  <span id="src" class="mut">Prices by CoinGecko</span>
+</div>
+
+<div class="card"><table><thead><tr><th>Asset</th><th>Price</th><th>24h</th><th>Underlying ref (NYSE close)</th><th>Premium</th><th>Held</th><th>Agent decision</th></tr></thead>
+<tbody id="rows"></tbody></table>
+<p class="mut" id="summary">No tick yet.</p></div>
+
+<div class="card"><h3 style="margin-top:0">Decision log (hash-chained)</h3><div id="feed">—</div></div>
+
+<div class="card">
+<h3 style="margin-top:0">Anchor decisions on Solana (devnet)</h3>
+<p class="mut">The agent prepares a Memo attestation of its decision-log head. Only your Phantom wallet can sign it — Sentinel holds no keys and moves no funds.</p>
+<div class="row"><button id="connect" class="ghost">Connect Phantom</button>
+<button id="anchor" disabled>Sign decision attestation (devnet)</button><span id="wallet" class="mut"></span></div>
+<div id="anchorLog" class="mut" style="margin-top:8px"></div></div>
+
+<p class="mut">Prices by CoinGecko. Tokenized stocks can trade away from the underlying; liquidity and issuer risk apply. Not financial advice.</p>
+</main>
+<script src="https://unpkg.com/@solana/web3.js@1.98.0/lib/index.iife.min.js"></script>
+<script type="module">
+import { ASSETS, runTick, memoPayload, verifyLog } from "./src/agent.mjs";
+import { fetchMarketOrFallback } from "./src/coingecko.mjs";
+const $ = id => document.getElementById(id);
+let state, last, timer = null, wallet = null;
+const refs = { "nvidia-xstock": 128, "apple-xstock": 355 };
+const holdings = { "nvidia-xstock": 10, "apple-xstock": 5, "tesla-xstock": 3 };
+const fmt = n => n == null ? "—" : "$" + n.toLocaleString("en-US", { maximumFractionDigits: 2 });
+
+function renderRows(market, decisions) {
+  $("rows").innerHTML = ASSETS.map(a => {
+    const m = market[a.id] || {}, d = decisions?.find(x => x.id === a.id);
+    return `<tr><td><b>${a.symbol}</b><br><span class="mut">${a.name}</span></td>
+    <td>${fmt(m.price)}</td><td>${m.change24h == null ? "—" : m.change24h.toFixed(2) + "%"}</td>
+    <td><input data-ref="${a.id}" type="number" step="0.01" placeholder="NYSE close" value="${refs[a.id] ?? ""}"></td>
+    <td>${d?.premiumPct == null ? "—" : (d.premiumPct >= 0 ? "+" : "") + d.premiumPct + "%"}</td>
+    <td><input data-hold="${a.id}" type="number" step="0.01" value="${holdings[a.id] ?? ""}" placeholder="0"></td>
+    <td>${d ? `<span class="pill ${d.action}">${d.action}</span><br><span class="mut">${d.reason}</span>${d.paperPlan ? `<br>↳ paper ${d.paperPlan.side} ${d.paperPlan.qty} (~$${d.paperPlan.estUsd}) · human approval required` : ""}` : "—"}</td></tr>`;
+  }).join("");
+  document.querySelectorAll("[data-ref]").forEach(el => el.onchange = () => refs[el.dataset.ref] = parseFloat(el.value) || undefined);
+  document.querySelectorAll("[data-hold]").forEach(el => el.onchange = () => holdings[el.dataset.hold] = parseFloat(el.value) || 0);
+}
+
+async function tick() {
+  $("run").disabled = true;
+  const { market, source, live } = await fetchMarketOrFallback({});
+  $("src").textContent = source + " · Prices by CoinGecko";
+  last = runTick({ market, refs, holdings, state,
+    policy: { killSwitch: $("kill").checked }, dataAgeMs: live ? 0 : 11 * 60_000 });
+  state = last.state;
+  renderRows(market, last.decisions);
+  $("summary").textContent = `Tick #${last.summary.tick} · ${JSON.stringify(last.summary.counts)} · log head ${last.summary.logHead} · chain ${verifyLog(state.log).ok ? "VALID" : "BROKEN"}`;
+  $("feed").textContent = state.log.slice(-24).map(e =>
+    `#${e.tick} ${e.symbol.padEnd(7)} ${e.action.padEnd(12)} prem=${e.premiumPct ?? "n/a"} hash=${e.hash} prev=${e.prev}`).join("\n");
+  if (wallet) $("anchor").disabled = false;
+  $("run").disabled = false;
+}
+$("run").onclick = tick;
+$("auto").onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $("auto").textContent = "Auto-loop: off"; }
+  else { timer = setInterval(tick, 120_000); $("auto").textContent = "Auto-loop: on (2 min)"; tick(); }
+};
+
+$("connect").onclick = async () => {
+  const p = window.phantom?.solana;
+  if (!p) { alert("Phantom not found — install from phantom.app and switch to Devnet. The agent itself runs without a wallet."); return; }
+  const r = await p.connect(); wallet = r.publicKey.toString();
+  $("wallet").textContent = wallet.slice(0, 6) + "…" + wallet.slice(-4) + " (devnet)";
+  if (last) $("anchor").disabled = false;
+};
+$("anchor").onclick = async () => {
+  if (!last || !wallet) return;
+  const conn = new solanaWeb3.Connection("https://api.devnet.solana.com", "confirmed");
+  const memo = memoPayload(last.summary, last.decisions);
+  const tx = new solanaWeb3.Transaction().add(new solanaWeb3.TransactionInstruction({
+    keys: [{ pubkey: new solanaWeb3.PublicKey(wallet), isSigner: true, isWritable: false }],
+    programId: new solanaWeb3.PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+    data: new TextEncoder().encode(memo) }));
+  tx.feePayer = new solanaWeb3.PublicKey(wallet);
+  tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+  const { signature } = await window.phantom.solana.signAndSendTransaction(tx);
+  await conn.confirmTransaction(signature, "confirmed");
+  $("anchorLog").innerHTML = `Attestation anchored: <a target="_blank" rel="noopener" href="https://explorer.solana.com/tx/${signature}?cluster=devnet">${signature.slice(0, 12)}…</a>`;
+};
+tick();
+</script></body></html>

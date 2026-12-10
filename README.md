@@ -36,7 +36,7 @@ CoinGecko /coins/markets ─▶ premium engine (vs NYSE-close reference)
 
 Deterministic policy by design: every decision is reproducible from the logged inputs — no opaque model, no fabricated results. An LLM narrator can be layered on later; the safety-critical path stays auditable code.
 
-Verified live tick (2026-12-10, public CoinGecko tier): NVDAx $125.60 premium −1.88% → HOLD; AAPLx premium −3.54% → WATCH; COINx 24h −6.84% → ALERT; log chain VALID.
+Verified live ticks (2026-12-10, public CoinGecko tier): earlier NVDAx $125.60 premium −1.88% → HOLD; AAPLx premium −3.54% → WATCH; COINx 24h −6.84% → ALERT. Re-verified 21:53 UTC same day: NVDAx $125.62, premium −1.86%, 24h −6.92% → ALERT; AAPLx $342.54, premium −3.51% → WATCH; COINx 24h −7.74% → ALERT; 5× HOLD; log head `8bec208aa2ed61c3`, chain VALID.
 
 ## How CoinGecko API is used
 
@@ -62,7 +62,7 @@ npm run serve               # web console at http://localhost:8766
 node src/cli.mjs --kill     # kill switch: observe only
 ```
 
-Optional inputs: `--refs refs.json` (`{"nvidia-xstock": 128}` = underlying NYSE closes), `--holdings holdings.json` (`{"nvidia-xstock": 10}`).
+Optional inputs: `--refs refs.json` (`{"nvidia-xstock": 128}` = underlying NYSE closes), `--holdings holdings.json` (`{"nvidia-xstock": 10}`) — see `examples/`. `node src/cli.mjs --help` for all flags. Demo video: `demo/aftersignal-sentinel-demo.mp4` (synthetic TTS + generated music, no human voice). MIT licensed.
 
 ## Architecture
 
